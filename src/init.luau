@@ -14,6 +14,7 @@ local GuiService = game:GetService("GuiService")
 local RunService = game:GetService("RunService")
 local VRService = game:GetService("VRService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local PlayerGui: Instance = Players.LocalPlayer:WaitForChild("PlayerGui")
 
 local BackpackScript = {}
@@ -39,6 +40,10 @@ BackpackScript.BackpackItemRemoved.Name = "BackpackRemoved"
 local targetScript: ModuleScript = script
 
 require(script.Attribution)
+
+local BackpackModules: Instance = ReplicatedStorage:WaitForChild("Modules"):WaitForChild("BackpackModules")
+local ToolGroups = require(BackpackModules:WaitForChild("ToolGroups"))
+local ToolPreview = require(BackpackModules:WaitForChild("ToolPreview"))
 
 -- Constants --
 local PREFERRED_TRANSPARENCY: number = GuiService.PreferredTransparency or 1
@@ -254,7 +259,8 @@ end
 
 local function AdjustHotbarFrames(): ()
 	local inventoryOpen: boolean = InventoryFrame.Visible -- (Show all)
-	local visualTotal: number = inventoryOpen and NumberOfHotbarSlots or FullHotbarSlots
+	local visualTotal: number = (inventoryOpen and NumberOfHotbarSlots or FullHotbarSlots)
+		+ ToolGroups.ExtraSlots(inventoryOpen)
 	local visualIndex: number = 0
 
 	for i: number = 1, NumberOfHotbarSlots do
@@ -263,6 +269,7 @@ local function AdjustHotbarFrames(): ()
 			visualIndex = visualIndex + 1
 			slot:Readjust(visualIndex, visualTotal)
 			slot.Frame.Visible = true
+			visualIndex = ToolGroups.LayoutSelector(slot, visualIndex)
 		else
 			slot.Frame.Visible = false
 		end
@@ -358,6 +365,44 @@ end
 local function IsEquipped(tool: Tool): boolean
 	return tool and tool.Parent == Character --NOTE: HopperBin
 end
+
+ToolGroups.Init({
+	style = {
+		backgroundColor = BACKGROUND_COLOR,
+		lockedTransparency = SLOT_LOCKED_TRANSPARENCY,
+		cornerRadius = SLOT_CORNER_RADIUS,
+		iconSize = ICON_SIZE_PIXELS,
+		iconBuffer = ICON_BUFFER_PIXELS,
+		equipThickness = SLOT_EQUIP_THICKNESS,
+		equipColor = SLOT_EQUIP_COLOR,
+		textColor = TEXT_COLOR,
+		textStrokeTransparency = TEXT_STROKE_TRANSPARENCY,
+		textStrokeColor = TEXT_STROKE_COLOR,
+		fontFace = FONT_FAMILY,
+		fontSize = FONT_SIZE,
+		tooltipBackgroundColor = TOOLTIP_BACKGROUND_COLOR,
+		tooltipOffset = TOOLTIP_OFFSET,
+		tooltipHeight = TOOLTIP_HEIGHT,
+		tooltipCornerRadius = TOOLTIP_CORNER_RADIUS,
+		tooltipPadding = TOOLTIP_PADDING,
+	},
+	slots = Slots,
+	slotsByTool = SlotsByTool,
+	hotbarSlotCount = NumberOfHotbarSlots,
+	hotbarFrame = function(): Frame
+		return HotbarFrame
+	end,
+	inventoryFrame = function(): Frame
+		return InventoryFrame
+	end,
+	backpack = function(): Instance
+		return Backpack
+	end,
+	isEquipped = IsEquipped,
+	equipNewTool = EquipNewTool,
+	unequipAllTools = UnequipAllTools,
+	adjustHotbarFrames = AdjustHotbarFrames,
+})
 
 -- Create a slot
 local function MakeSlot(parent: Instance, initIndex: number?): GuiObject
@@ -512,7 +557,7 @@ local function MakeSlot(parent: Instance, initIndex: number?): GuiObject
 
 	function slot:UpdateEquipView(unequippedOverride: boolean?): ...any
 		local override = unequippedOverride or false
-		if not override and IsEquipped(self.Tool) then -- Equipped
+		if not override and self:IsEquipped() then -- Equipped
 			lastEquippedSlot = slot
 			if not HighlightFrame then
 				HighlightFrame = Instance.new("UIStroke")
@@ -609,6 +654,7 @@ local function MakeSlot(parent: Instance, initIndex: number?): GuiObject
 
 	-- Slot select logic, activated by clicking or pressing hotkey
 	function slot:Select(): ...any
+		ToolGroups.CloseSelector()
 		local tool: Tool = slot.Tool
 		if tool then
 			if IsEquipped(tool) then --NOTE: HopperBin
@@ -632,6 +678,9 @@ local function MakeSlot(parent: Instance, initIndex: number?): GuiObject
 	SlotFrame.Draggable = false
 	SlotFrame.BackgroundTransparency = SLOT_LOCKED_TRANSPARENCY
 	SlotFrame.MouseButton1Click:Connect(function(): ()
+		if ToolGroups.HandleClick(slot) then
+			return
+		end
 		changeSlot(slot)
 	end)
 	local searchFrameCorner: UICorner = Instance.new("UICorner")
@@ -867,9 +916,9 @@ local function MakeSlot(parent: Instance, initIndex: number?): GuiObject
 				-- Check for double clicking on an inventory slot, to move into empty hotbar slot
 				if slot.Index > NumberOfHotbarSlots and now - lastUpTime < DOUBLE_CLICK_TIME then
 					if LowestEmptySlot then
-						local myTool: any = slot.Tool
+						local myGroup: { any } = slot.Group
 						slot:Clear()
-						LowestEmptySlot:Fill(myTool)
+						LowestEmptySlot:FillGroup(myGroup)
 						slot:Delete()
 					end
 					now = 0 -- Resets the timer
@@ -891,7 +940,7 @@ local function MakeSlot(parent: Instance, initIndex: number?): GuiObject
 						if not tool then -- Clean up after ourselves if we're an inventory slot that's now empty
 							slot:Delete()
 						else -- Moved inventory slot to hotbar slot, and gained a tool that needs to be unequipped
-							if IsEquipped(tool) then --NOTE: HopperBin
+							if slot:IsEquipped() then --NOTE: HopperBin
 								UnequipAllTools()
 							end
 							-- Also hide the inventory slot if we're showing results right now
@@ -916,6 +965,9 @@ local function MakeSlot(parent: Instance, initIndex: number?): GuiObject
 			lastUpTime = now
 		end)
 	end
+
+	ToolPreview.Attach(slot, SlotFrame, ToolIcon, ToolName, ToolIconCorner)
+	ToolGroups.Attach(slot, SlotFrame, ToolTip)
 
 	-- All ready!
 	SlotFrame.Parent = parent
@@ -983,11 +1035,17 @@ local function OnChildAdded(child: Instance): () -- To Character or Backpack
 	local slot: any = SlotsByTool[tool]
 	if slot then
 		slot:UpdateEquipView()
+		ToolGroups.ToolMoved(tool, slot)
 	else -- New! Put into lowest hotbar slot or new inventory slot
-		slot = LowestEmptySlot or MakeSlot(UIGridFrame)
-		slot:Fill(tool)
-		if slot.Index <= NumberOfHotbarSlots and not InventoryFrame.Visible then
-			AdjustHotbarFrames()
+		local groupSlot: any = ToolGroups.FindSlot(tool)
+		if groupSlot then
+			groupSlot:Join(tool)
+		else
+			slot = LowestEmptySlot or MakeSlot(UIGridFrame)
+			slot:Fill(tool)
+			if slot.Index <= NumberOfHotbarSlots and not InventoryFrame.Visible then
+				AdjustHotbarFrames()
+			end
 		end
 		if tool:IsA("HopperBin") then --NOTE: HopperBin
 			if tool.Active then
@@ -1011,11 +1069,14 @@ local function OnChildRemoved(child: Instance): () -- From Character or Backpack
 	-- Ignore this event if we're just moving between the two
 	local newParent: any = tool.Parent
 	if newParent == Character or newParent == Backpack then
+		ToolGroups.RefreshSelector()
 		return
 	end
 
 	local slot: any = SlotsByTool[tool]
-	if slot then
+	if slot and #slot.Group > 1 then
+		slot:Leave(tool)
+	elseif slot then
 		slot:Clear()
 		if slot.Index > NumberOfHotbarSlots then -- Inventory slot
 			slot:Delete()
@@ -1092,6 +1153,7 @@ local function OnInputBegan(input: InputObject, isProcessed: boolean): ()
 	local inputType: Enum.UserInputType = input.UserInputType
 	if not isProcessed then
 		if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
+			ToolGroups.CloseSelector()
 			if InventoryFrame.Visible then
 				inventoryIcon:deselect()
 			end
@@ -1236,6 +1298,7 @@ changeToolFunc = function(actionName: string, inputState: Enum.UserInputState, i
 			)
 		then
 			if (os.clock() - lastChangeToolInputTime) <= maxEquipDeltaTime then
+				ToolGroups.CloseSelector()
 				UnequipAllTools()
 				lastChangeToolInputObject = inputObject
 				lastChangeToolInputTime = os.clock()
@@ -1257,6 +1320,10 @@ changeToolFunc = function(actionName: string, inputState: Enum.UserInputState, i
 			moveDirection = -1
 		else
 			moveDirection = 1
+		end
+
+		if ToolGroups.StepSelector(moveDirection) then
+			return
 		end
 
 		for i: number = 1, NumberOfHotbarSlots do
@@ -1289,17 +1356,18 @@ changeToolFunc = function(actionName: string, inputState: Enum.UserInputState, i
 				end
 
 				if hitEdge then
+					ToolGroups.CloseSelector()
 					UnequipAllTools()
 					lastEquippedSlot = nil
 				else
-					Slots[newSlotPosition]:Select()
+					ToolGroups.SelectWithController(Slots[newSlotPosition], moveDirection)
 				end
 				return
 			end
 		end
 
 		if lastEquippedSlot and lastEquippedSlot.Tool then
-			lastEquippedSlot:Select()
+			ToolGroups.SelectWithController(lastEquippedSlot, moveDirection)
 			return
 		end
 
@@ -1307,7 +1375,7 @@ changeToolFunc = function(actionName: string, inputState: Enum.UserInputState, i
 		local endIndex: number = moveDirection == -1 and 1 or NumberOfHotbarSlots
 		for i: number = startIndex, endIndex, moveDirection do
 			if Slots[i].Tool then
-				Slots[i]:Select()
+				ToolGroups.SelectWithController(Slots[i], moveDirection)
 				return
 			end
 		end
@@ -2024,6 +2092,7 @@ do -- Make the Inventory expand/collapse arrow (unless TopBar)
 	end
 
 	local function openClose(): ()
+		ToolGroups.CloseSelector()
 		if not next(Dragging) then -- Only continue if nothing is being dragged
 			InventoryFrame.Visible = not InventoryFrame.Visible
 			local nowOpen: boolean = InventoryFrame.Visible
