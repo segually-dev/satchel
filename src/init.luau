@@ -44,6 +44,7 @@ require(script.Attribution)
 local BackpackModules: Instance = ReplicatedStorage:WaitForChild("Modules"):WaitForChild("BackpackModules")
 local ToolGroups = require(BackpackModules:WaitForChild("ToolGroups"))
 local ToolPreview = require(BackpackModules:WaitForChild("ToolPreview"))
+local ToolOrder = require(BackpackModules:WaitForChild("ToolOrder"))
 
 -- Constants --
 local PREFERRED_TRANSPARENCY: number = GuiService.PreferredTransparency or 1
@@ -2230,5 +2231,25 @@ local function OnPreferredTransparencyChanged(): ()
 	searchFrame.BackgroundTransparency = SEARCH_BACKGROUND_TRANSPARENCY
 end
 GuiService:GetPropertyChangedSignal("PreferredTransparency"):Connect(OnPreferredTransparencyChanged)
+ToolOrder.Init({
+	slots = Slots,
+	slotsByTool = SlotsByTool,
+	hotbarSlotCount = NumberOfHotbarSlots,
+	makeInventorySlot = function(): any
+		return MakeSlot(UIGridFrame)
+	end,
+	isDragging = function(): boolean
+		return next(Dragging) ~= nil
+	end,
+	isSearching = function(): boolean
+		return ViewingSearchResults
+	end,
+	isEquipped = IsEquipped,
+	unequipAllTools = UnequipAllTools,
+	adjustLayout = function(): ()
+		AdjustHotbarFrames()
+		AdjustInventoryFrames()
+	end,
+})
 
 return BackpackScript
